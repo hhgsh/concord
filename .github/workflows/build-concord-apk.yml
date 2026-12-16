@@ -25,7 +25,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential clang llvm cmake pkg-config libssl-dev \
+            build-essential clang llvm cmake ninja-build pkg-config libssl-dev \
             musl-tools zstd curl file ca-certificates
 
       - name: Setup Rust & musl target
@@ -56,7 +56,7 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: concord-x86_64-musl-v4-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          key: concord-x86_64-musl-v5-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Build static concord binary (x86_64-unknown-linux-musl)
         env:
@@ -65,31 +65,44 @@ jobs:
         run: |
           set -euo pipefail
           SDK_DIR="${{ steps.sdk.outputs.dir }}"
-          echo "SDK_DIR=$SDK_DIR"
-          ls -la "$SDK_DIR/staging_dir" || true
-
           TC_BIN="$(find "${SDK_DIR}/staging_dir" -maxdepth 4 -type d -path "*toolchain*musl*/bin" | head -n 1)"
           echo "TC_BIN=$TC_BIN"
           test -n "$TC_BIN"
-          export PATH="${TC_BIN}:${PATH}"
 
           CC_BIN="$(find "$TC_BIN" -maxdepth 1 -name "*-linux-musl-gcc" | head -n 1)"
           CXX_BIN="$(find "$TC_BIN" -maxdepth 1 -name "*-linux-musl-g++" | head -n 1)"
           AR_BIN="$(find "$TC_BIN" -maxdepth 1 -name "*-linux-musl-ar" | head -n 1)"
+          LD_BIN="$(find "$TC_BIN" -maxdepth 1 -name "*-linux-musl-ld" | head -n 1)"
 
           echo "CC_BIN=$CC_BIN"
           echo "CXX_BIN=$CXX_BIN"
           echo "AR_BIN=$AR_BIN"
+          echo "LD_BIN=$LD_BIN"
 
-          test -n "$CC_BIN" && test -x "$CC_BIN"
-          test -n "$CXX_BIN" && test -x "$CXX_BIN"
-          test -n "$AR_BIN" && test -x "$AR_BIN"
+          test -x "$CC_BIN"
+          test -x "$CXX_BIN"
+          test -x "$AR_BIN"
 
-          export CC_x86_64_unknown_linux_musl="$CC_BIN"
-          export CXX_x86_64_unknown_linux_musl="$CXX_BIN"
-          export AR_x86_64_unknown_linux_musl="$AR_BIN"
-          export CMAKE_C_COMPILER="$CC_BIN"
-          export CMAKE_CXX_COMPILER="$CXX_BIN"
+          SHIM_DIR="${RUNNER_TEMP}/musl-shims"
+          mkdir -p "$SHIM_DIR"
+          ln -sf "$CC_BIN" "${SHIM_DIR}/x86_64-linux-musl-gcc"
+          ln -sf "$CXX_BIN" "${SHIM_DIR}/x86_64-linux-musl-g++"
+          ln -sf "$AR_BIN" "${SHIM_DIR}/x86_64-linux-musl-ar"
+          if [ -n "$LD_BIN" ] && [ -x "$LD_BIN" ]; then
+            ln -sf "$LD_BIN" "${SHIM_DIR}/x86_64-linux-musl-ld"
+          fi
+          ln -sf "$CXX_BIN" "${SHIM_DIR}/g++"
+          ln -sf "$CC_BIN" "${SHIM_DIR}/gcc"
+
+          export PATH="${SHIM_DIR}:${TC_BIN}:${PATH}"
+          export CC_x86_64_unknown_linux_musl="${SHIM_DIR}/x86_64-linux-musl-gcc"
+          export CXX_x86_64_unknown_linux_musl="${SHIM_DIR}/x86_64-linux-musl-g++"
+          export AR_x86_64_unknown_linux_musl="${SHIM_DIR}/x86_64-linux-musl-ar"
+          export CMAKE_C_COMPILER="${SHIM_DIR}/x86_64-linux-musl-gcc"
+          export CMAKE_CXX_COMPILER="${SHIM_DIR}/x86_64-linux-musl-g++"
+
+          command -v x86_64-linux-musl-g++
+          x86_64-linux-musl-g++ --version
 
           cargo build --release --target x86_64-unknown-linux-musl -p concord-desktop
           BIN_PATH="target/x86_64-unknown-linux-musl/release/concord"
