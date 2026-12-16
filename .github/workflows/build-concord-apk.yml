@@ -29,14 +29,22 @@ jobs:
             musl-tools zstd curl file ca-certificates
 
       - name: Setup Rust & musl target
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: stable
           targets: x86_64-unknown-linux-musl
+
+      - name: Verify musl std target is installed
+        run: |
+          rustc --version
+          cargo --version
+          rustup target list --installed | grep -q "x86_64-unknown-linux-musl" || rustup target add x86_64-unknown-linux-musl
+          rustup target list --installed
 
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: concord-x86_64-musl-${{ hashFiles('**/Cargo.lock') }}
+          key: concord-x86_64-musl-v2-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Build static concord binary (x86_64-unknown-linux-musl)
         env:
