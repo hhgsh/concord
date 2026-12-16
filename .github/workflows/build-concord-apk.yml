@@ -30,41 +30,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential clang llvm cmake ninja-build pkg-config libssl-dev \
-            golang-go perl zstd curl file ca-certificates
+            golang-go perl musl-tools zstd curl file ca-certificates
 
-      - name: Setup Rust toolchain
+      - name: Setup Rust & musl target
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
+          targets: x86_64-unknown-linux-musl
 
-      - name: Verify Rust toolchain
+      - name: Verify musl target
         run: |
           rustc --version
           cargo --version
-
-      - name: Cache Cargo registry & build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: concord-x86_64-gnu-v3-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
-
-      - name: Build concord binary (x86_64-unknown-linux-gnu)
-        env:
-          CARGO_TERM_COLOR: always
-        run: |
-          set -euo pipefail
-          if ! cargo build --release -p concord-desktop; then
-            echo "=== Inspecting build failure logs ==="
-            find target/release/build -path "*boring-sys*" -name "stderr" -o -path "*boring-sys*" -name "output" | while read -r f; do
-              echo "--- $f ---"
-              cat "$f" || true
-            done
-            exit 1
-          fi
-
-          BIN_PATH="target/release/concord"
-          test -f "$BIN_PATH"
-          file "$BIN_PATH"
-          chmod +x "$BIN_PATH"
+          rustup target list --installed
 
       - name: Download and extract OpenWrt 25.12 x86_64 SDK
         id: sdk
@@ -79,6 +57,51 @@ jobs:
           tar --zstd -xf sdk.tar.zst -C openwrt-sdk --strip-components=1
           echo "dir=$(pwd)/openwrt-sdk" >> "$GITHUB_OUTPUT"
 
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: concord-x86_64-musl-v16-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Build static concord binary (x86_64-unknown-linux-musl)
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+          CARGO_TERM_COLOR: always
+        run: |
+          set -euo pipefail
+          SDK_DIR="${{ steps.sdk.outputs.dir }}"
+          TC_BIN="${SDK_DIR}/staging_dir/toolchain-x86_64_gcc-14.3.0_musl/bin"
+          SHIM_DIR="${RUNNER_TEMP}/musl-shims"
+          mkdir -p "$SHIM_DIR"
+
+          if [ -x "${TC_BIN}/x86_64-openwrt-linux-musl-gcc" ] && [ -x "${TC_BIN}/x86_64-openwrt-linux-musl-g++" ]; then
+            printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "${TC_BIN}/x86_64-openwrt-linux-musl-gcc" > "${SHIM_DIR}/x86_64-linux-musl-gcc"
+            printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "${TC_BIN}/x86_64-openwrt-linux-musl-g++" > "${SHIM_DIR}/x86_64-linux-musl-g++"
+            printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "${TC_BIN}/x86_64-openwrt-linux-musl-ar" > "${SHIM_DIR}/x86_64-linux-musl-ar"
+            chmod +x "${SHIM_DIR}/x86_64-linux-musl-gcc" "${SHIM_DIR}/x86_64-linux-musl-g++" "${SHIM_DIR}/x86_64-linux-musl-ar"
+            export PATH="${SHIM_DIR}:${TC_BIN}:${PATH}"
+            export CC_x86_64_unknown_linux_musl="${SHIM_DIR}/x86_64-linux-musl-gcc"
+            export CXX_x86_64_unknown_linux_musl="${SHIM_DIR}/x86_64-linux-musl-g++"
+            export AR_x86_64_unknown_linux_musl="${SHIM_DIR}/x86_64-linux-musl-ar"
+          else
+            export CC_x86_64_unknown_linux_musl="musl-gcc"
+            export CXX_x86_64_unknown_linux_musl="g++"
+            export AR_x86_64_unknown_linux_musl="ar"
+          fi
+
+          if ! cargo build --release --target x86_64-unknown-linux-musl -p concord-desktop; then
+            echo "=== Inspecting boring-sys build failure logs ==="
+            find target/x86_64-unknown-linux-musl/release/build -path "*boring-sys*" \( -name "stderr" -o -name "output" \) | while read -r f; do
+              echo "--- $f ---"
+              cat "$f" || true
+            done
+            exit 1
+          fi
+
+          BIN_PATH="target/x86_64-unknown-linux-musl/release/concord"
+          test -f "$BIN_PATH"
+          file "$BIN_PATH"
+          chmod +x "$BIN_PATH"
+
       - name: Prepare concord package inside OpenWrt SDK
         run: |
           set -euo pipefail
@@ -87,7 +110,7 @@ jobs:
           mkdir -p "${PKG_DIR}/src"
           test -f openwrt/concord/Makefile
           cp openwrt/concord/Makefile "${PKG_DIR}/Makefile"
-          cp "target/release/concord" "${PKG_DIR}/src/concord"
+          cp "target/x86_64-unknown-linux-musl/release/concord" "${PKG_DIR}/src/concord"
           chmod 0755 "${PKG_DIR}/src/concord"
 
       - name: Compile .apk package with OpenWrt SDK
