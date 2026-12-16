@@ -26,7 +26,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential clang llvm cmake ninja-build pkg-config libssl-dev \
-            musl-tools zstd curl file ca-certificates
+            golang-go perl musl-tools zstd curl file ca-certificates
 
       - name: Setup Rust & musl target
         uses: dtolnay/rust-toolchain@master
@@ -56,7 +56,7 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: concord-x86_64-musl-v9-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          key: concord-x86_64-musl-v10-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Build static concord binary (x86_64-unknown-linux-musl)
         env:
@@ -68,9 +68,35 @@ jobs:
           SHIM_DIR="${RUNNER_TEMP}/musl-shims"
           TC_BIN="${SDK_DIR}/staging_dir/toolchain-x86_64_gcc-14.3.0_musl/bin"
 
-          sed -i 's/\r$//' openwrt/concord/setup-musl-shims.sh
-          chmod +x openwrt/concord/setup-musl-shims.sh
-          bash openwrt/concord/setup-musl-shims.sh "$SDK_DIR" "$SHIM_DIR"
+          if [ -f openwrt/concord/setup-musl-shims.sh ]; then
+            sed -i 's/\r$//' openwrt/concord/setup-musl-shims.sh
+            chmod +x openwrt/concord/setup-musl-shims.sh
+            bash openwrt/concord/setup-musl-shims.sh "$SDK_DIR" "$SHIM_DIR"
+          else
+            mkdir -p "$SHIM_DIR"
+            for tool in gcc g++ ar ld; do
+              src_bin="${TC_BIN}/x86_64-openwrt-linux-musl-${tool}"
+              test -x "$src_bin"
+              printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$src_bin" > "${SHIM_DIR}/x86_64-linux-musl-${tool}"
+              chmod +x "${SHIM_DIR}/x86_64-linux-musl-${tool}"
+            done
+            printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "${TC_BIN}/x86_64-openwrt-linux-musl-gcc" > "${SHIM_DIR}/gcc"
+            printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "${TC_BIN}/x86_64-openwrt-linux-musl-g++" > "${SHIM_DIR}/g++"
+            chmod +x "${SHIM_DIR}/gcc" "${SHIM_DIR}/g++"
+          fi
+
+          TOOLCHAIN_CMAKE="${RUNNER_TEMP}/musl-x86_64.cmake"
+          cat > "$TOOLCHAIN_CMAKE" <<EOF
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_C_COMPILER "${SHIM_DIR}/x86_64-linux-musl-gcc")
+set(CMAKE_CXX_COMPILER "${SHIM_DIR}/x86_64-linux-musl-g++")
+set(CMAKE_AR "${SHIM_DIR}/x86_64-linux-musl-ar")
+set(CMAKE_LINKER "${SHIM_DIR}/x86_64-linux-musl-ld")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+EOF
 
           export PATH="${SHIM_DIR}:${TC_BIN}:${PATH}"
           export STAGING_DIR="${SDK_DIR}/staging_dir"
@@ -79,8 +105,8 @@ jobs:
           export AR_x86_64_unknown_linux_musl="${SHIM_DIR}/x86_64-linux-musl-ar"
           export CMAKE_C_COMPILER="${SHIM_DIR}/x86_64-linux-musl-gcc"
           export CMAKE_CXX_COMPILER="${SHIM_DIR}/x86_64-linux-musl-g++"
-
-          x86_64-linux-musl-g++ --version
+          export CMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_CMAKE"
+          export CMAKE_TOOLCHAIN_FILE_x86_64_unknown_linux_musl="$TOOLCHAIN_CMAKE"
 
           cargo build --release --target x86_64-unknown-linux-musl -p concord-desktop
           BIN_PATH="target/x86_64-unknown-linux-musl/release/concord"
