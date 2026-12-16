@@ -11,6 +11,10 @@ on:
         required: true
         default: "25.12.6"
 
+concurrency:
+  group: concord-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -56,7 +60,7 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: concord-x86_64-musl-v12-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          key: concord-x86_64-musl-v13-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Build static concord binary (x86_64-unknown-linux-musl)
         env:
@@ -108,7 +112,15 @@ EOF
           export CMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_CMAKE"
           export CMAKE_TOOLCHAIN_FILE_x86_64_unknown_linux_musl="$TOOLCHAIN_CMAKE"
 
-          cargo build --release --target x86_64-unknown-linux-musl -p concord-desktop
+          if ! cargo build --release --target x86_64-unknown-linux-musl -p concord-desktop; then
+            echo "=== Inspecting boring-sys build failure logs ==="
+            find target/x86_64-unknown-linux-musl/release/build -path "*boring-sys*" -name "stderr" -o -path "*boring-sys*" -name "output" | while read -r f; do
+              echo "--- $f ---"
+              cat "$f" || true
+            done
+            exit 1
+          fi
+
           BIN_PATH="target/x86_64-unknown-linux-musl/release/concord"
           test -f "$BIN_PATH"
           file "$BIN_PATH"
@@ -119,6 +131,7 @@ EOF
           SDK_DIR="${{ steps.sdk.outputs.dir }}"
           PKG_DIR="${SDK_DIR}/package/concord"
           mkdir -p "${PKG_DIR}/src"
+          test -f openwrt/concord/Makefile
           cp openwrt/concord/Makefile "${PKG_DIR}/Makefile"
           cp "target/x86_64-unknown-linux-musl/release/concord" "${PKG_DIR}/src/concord"
 
