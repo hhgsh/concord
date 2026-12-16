@@ -38,10 +38,12 @@ jobs:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
 
-      - name: Verify musl target
+      - name: Ensure x86_64-unknown-linux-musl std is installed
         run: |
+          set -euo pipefail
           rustc --version
           cargo --version
+          rustup target add x86_64-unknown-linux-musl
           rustup target list --installed
 
       - name: Download and extract OpenWrt 25.12 x86_64 SDK
@@ -60,7 +62,7 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: concord-x86_64-musl-v16-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          key: concord-x86_64-musl-v18-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Build static concord binary (x86_64-unknown-linux-musl)
         env:
