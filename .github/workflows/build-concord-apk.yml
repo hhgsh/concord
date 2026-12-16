@@ -30,24 +30,46 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential clang llvm cmake ninja-build pkg-config libssl-dev \
-            golang-go perl musl-tools zstd curl file ca-certificates
+            golang-go perl zstd curl file ca-certificates
 
-      - name: Setup Rust & musl target
+      - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-          targets: x86_64-unknown-linux-musl
 
-      - name: Verify musl std target is installed
+      - name: Verify Rust toolchain
         run: |
           rustc --version
           cargo --version
-          rustup target list --installed | grep -q "x86_64-unknown-linux-musl" || rustup target add x86_64-unknown-linux-musl
-          rustup target list --installed
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: concord-x86_64-gnu-v2-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Build concord binary (x86_64-unknown-linux-gnu)
+        env:
+          CARGO_TERM_COLOR: always
+        run: |
+          set -euo pipefail
+          if ! cargo build --release -p concord-desktop; then
+            echo "=== Inspecting build failure logs ==="
+            find target/release/build -path "*boring-sys*" -name "stderr" -o -path "*boring-sys*" -name "output" | while read -r f; do
+              echo "--- $f ---"
+              cat "$f" || true
+            done
+            exit 1
+          fi
+
+          BIN_PATH="target/release/concord"
+          test -f "$BIN_PATH"
+          file "$BIN_PATH"
+          chmod +x "$BIN_PATH"
 
       - name: Download and extract OpenWrt 25.12 x86_64 SDK
         id: sdk
         run: |
+          set -euo pipefail
           VER="${{ inputs.openwrt_version || '25.12.6' }}"
           SDK_ARCHIVE="openwrt-sdk-${VER}-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
           SDK_URL="https://downloads.openwrt.org/releases/${VER}/targets/x86/64/${SDK_ARCHIVE}"
@@ -57,86 +79,19 @@ jobs:
           tar --zstd -xf sdk.tar.zst -C openwrt-sdk --strip-components=1
           echo "dir=$(pwd)/openwrt-sdk" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Cargo registry & build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: concord-x86_64-musl-v13-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
-
-      - name: Build static concord binary (x86_64-unknown-linux-musl)
-        env:
-          RUSTFLAGS: "-C target-feature=+crt-static"
-          CARGO_TERM_COLOR: always
-        run: |
-          set -euo pipefail
-          SDK_DIR="${{ steps.sdk.outputs.dir }}"
-          SHIM_DIR="${RUNNER_TEMP}/musl-shims"
-          TC_BIN="${SDK_DIR}/staging_dir/toolchain-x86_64_gcc-14.3.0_musl/bin"
-
-          if [ -f openwrt/concord/setup-musl-shims.sh ]; then
-            sed -i 's/\r$//' openwrt/concord/setup-musl-shims.sh
-            chmod +x openwrt/concord/setup-musl-shims.sh
-            bash openwrt/concord/setup-musl-shims.sh "$SDK_DIR" "$SHIM_DIR"
-          else
-            mkdir -p "$SHIM_DIR"
-            for tool in gcc g++ ar ld; do
-              src_bin="${TC_BIN}/x86_64-openwrt-linux-musl-${tool}"
-              test -x "$src_bin"
-              printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$src_bin" > "${SHIM_DIR}/x86_64-linux-musl-${tool}"
-              chmod +x "${SHIM_DIR}/x86_64-linux-musl-${tool}"
-            done
-            printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "${TC_BIN}/x86_64-openwrt-linux-musl-gcc" > "${SHIM_DIR}/gcc"
-            printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "${TC_BIN}/x86_64-openwrt-linux-musl-g++" > "${SHIM_DIR}/g++"
-            chmod +x "${SHIM_DIR}/gcc" "${SHIM_DIR}/g++"
-          fi
-
-          TOOLCHAIN_CMAKE="${RUNNER_TEMP}/musl-x86_64.cmake"
-          cat > "$TOOLCHAIN_CMAKE" <<EOF
-set(CMAKE_SYSTEM_NAME Linux)
-set(CMAKE_SYSTEM_PROCESSOR x86_64)
-set(CMAKE_C_COMPILER "${SHIM_DIR}/x86_64-linux-musl-gcc")
-set(CMAKE_CXX_COMPILER "${SHIM_DIR}/x86_64-linux-musl-g++")
-set(CMAKE_AR "${SHIM_DIR}/x86_64-linux-musl-ar")
-set(CMAKE_LINKER "${SHIM_DIR}/x86_64-linux-musl-ld")
-set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
-set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
-set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
-EOF
-
-          export PATH="${SHIM_DIR}:${TC_BIN}:${PATH}"
-          export STAGING_DIR="${SDK_DIR}/staging_dir"
-          export CC_x86_64_unknown_linux_musl="${SHIM_DIR}/x86_64-linux-musl-gcc"
-          export CXX_x86_64_unknown_linux_musl="${SHIM_DIR}/x86_64-linux-musl-g++"
-          export AR_x86_64_unknown_linux_musl="${SHIM_DIR}/x86_64-linux-musl-ar"
-          export CMAKE_C_COMPILER="${SHIM_DIR}/x86_64-linux-musl-gcc"
-          export CMAKE_CXX_COMPILER="${SHIM_DIR}/x86_64-linux-musl-g++"
-          export CMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_CMAKE"
-          export CMAKE_TOOLCHAIN_FILE_x86_64_unknown_linux_musl="$TOOLCHAIN_CMAKE"
-
-          if ! cargo build --release --target x86_64-unknown-linux-musl -p concord-desktop; then
-            echo "=== Inspecting boring-sys build failure logs ==="
-            find target/x86_64-unknown-linux-musl/release/build -path "*boring-sys*" -name "stderr" -o -path "*boring-sys*" -name "output" | while read -r f; do
-              echo "--- $f ---"
-              cat "$f" || true
-            done
-            exit 1
-          fi
-
-          BIN_PATH="target/x86_64-unknown-linux-musl/release/concord"
-          test -f "$BIN_PATH"
-          file "$BIN_PATH"
-          chmod +x "$BIN_PATH"
-
       - name: Prepare concord package inside OpenWrt SDK
         run: |
+          set -euo pipefail
           SDK_DIR="${{ steps.sdk.outputs.dir }}"
           PKG_DIR="${SDK_DIR}/package/concord"
           mkdir -p "${PKG_DIR}/src"
           test -f openwrt/concord/Makefile
           cp openwrt/concord/Makefile "${PKG_DIR}/Makefile"
-          cp "target/x86_64-unknown-linux-musl/release/concord" "${PKG_DIR}/src/concord"
+          cp "target/release/concord" "${PKG_DIR}/src/concord"
 
       - name: Compile .apk package with OpenWrt SDK
         run: |
+          set -euo pipefail
           SDK_DIR="${{ steps.sdk.outputs.dir }}"
           cd "$SDK_DIR"
           make defconfig
