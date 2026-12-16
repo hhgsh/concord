@@ -56,25 +56,34 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: concord-x86_64-musl-v3-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          key: concord-x86_64-musl-v4-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Build static concord binary (x86_64-unknown-linux-musl)
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
           CARGO_TERM_COLOR: always
         run: |
+          set -euo pipefail
           SDK_DIR="${{ steps.sdk.outputs.dir }}"
-          TC_BIN="$(find "${SDK_DIR}/staging_dir" -maxdepth 3 -type d -name "bin" | grep "toolchain-" | head -n 1)"
+          echo "SDK_DIR=$SDK_DIR"
+          ls -la "$SDK_DIR/staging_dir" || true
+
+          TC_BIN="$(find "${SDK_DIR}/staging_dir" -maxdepth 4 -type d -path "*toolchain*musl*/bin" | head -n 1)"
+          echo "TC_BIN=$TC_BIN"
           test -n "$TC_BIN"
           export PATH="${TC_BIN}:${PATH}"
 
-          CC_BIN="$(find "$TC_BIN" -maxdepth 1 -name "*-openwrt-linux-musl-gcc" | head -n 1)"
-          CXX_BIN="$(find "$TC_BIN" -maxdepth 1 -name "*-openwrt-linux-musl-g++" | head -n 1)"
-          AR_BIN="$(find "$TC_BIN" -maxdepth 1 -name "*-openwrt-linux-musl-ar" | head -n 1)"
+          CC_BIN="$(find "$TC_BIN" -maxdepth 1 -name "*-linux-musl-gcc" | head -n 1)"
+          CXX_BIN="$(find "$TC_BIN" -maxdepth 1 -name "*-linux-musl-g++" | head -n 1)"
+          AR_BIN="$(find "$TC_BIN" -maxdepth 1 -name "*-linux-musl-ar" | head -n 1)"
 
-          test -x "$CC_BIN"
-          test -x "$CXX_BIN"
-          test -x "$AR_BIN"
+          echo "CC_BIN=$CC_BIN"
+          echo "CXX_BIN=$CXX_BIN"
+          echo "AR_BIN=$AR_BIN"
+
+          test -n "$CC_BIN" && test -x "$CC_BIN"
+          test -n "$CXX_BIN" && test -x "$CXX_BIN"
+          test -n "$AR_BIN" && test -x "$AR_BIN"
 
           export CC_x86_64_unknown_linux_musl="$CC_BIN"
           export CXX_x86_64_unknown_linux_musl="$CXX_BIN"
