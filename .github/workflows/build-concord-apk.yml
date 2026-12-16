@@ -1,0 +1,86 @@
+name: Build Concord APK for OpenWrt 25.12 (x86_64)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      openwrt_version:
+        description: "OpenWrt 25.12 release version (e.g. 25.12.6)"
+        required: true
+        default: "25.12.6"
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies & musl toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm pkg-config libssl-dev \
+            musl-tools zstd curl file ca-certificates
+
+      - name: Setup Rust & musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: concord-x86_64-musl-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build static concord binary (x86_64-unknown-linux-musl)
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+          CARGO_TERM_COLOR: always
+        run: |
+          cargo build --release --target x86_64-unknown-linux-musl -p concord-desktop
+          BIN_PATH="target/x86_64-unknown-linux-musl/release/concord"
+          test -f "$BIN_PATH"
+          file "$BIN_PATH"
+          chmod +x "$BIN_PATH"
+
+      - name: Download and extract OpenWrt 25.12 x86_64 SDK
+        id: sdk
+        run: |
+          VER="${{ inputs.openwrt_version || '25.12.6' }}"
+          SDK_ARCHIVE="openwrt-sdk-${VER}-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
+          SDK_URL="https://downloads.openwrt.org/releases/${VER}/targets/x86/64/${SDK_ARCHIVE}"
+          echo "Downloading ${SDK_URL}..."
+          curl -fsSL "$SDK_URL" -o sdk.tar.zst
+          mkdir -p openwrt-sdk
+          tar --zstd -xf sdk.tar.zst -C openwrt-sdk --strip-components=1
+          echo "dir=$(pwd)/openwrt-sdk" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare concord package inside OpenWrt SDK
+        run: |
+          SDK_DIR="${{ steps.sdk.outputs.dir }}"
+          PKG_DIR="${SDK_DIR}/package/concord"
+          mkdir -p "${PKG_DIR}/src"
+          cp openwrt/concord/Makefile "${PKG_DIR}/Makefile"
+          cp "target/x86_64-unknown-linux-musl/release/concord" "${PKG_DIR}/src/concord"
+
+      - name: Compile .apk package with OpenWrt SDK
+        run: |
+          SDK_DIR="${{ steps.sdk.outputs.dir }}"
+          cd "$SDK_DIR"
+          make defconfig
+          make package/concord/compile V=s
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          find bin/packages -type f -name "concord*.apk" -exec cp -v {} "${GITHUB_WORKSPACE}/dist/" \;
+          ls -lh "${GITHUB_WORKSPACE}/dist/"
+
+      - name: Publish .apk to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          make_latest: true
