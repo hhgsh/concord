@@ -45,7 +45,7 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: concord-x86_64-gnu-v2-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          key: concord-x86_64-gnu-v3-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Build concord binary (x86_64-unknown-linux-gnu)
         env:
@@ -88,6 +88,7 @@ jobs:
           test -f openwrt/concord/Makefile
           cp openwrt/concord/Makefile "${PKG_DIR}/Makefile"
           cp "target/release/concord" "${PKG_DIR}/src/concord"
+          chmod 0755 "${PKG_DIR}/src/concord"
 
       - name: Compile .apk package with OpenWrt SDK
         run: |
@@ -97,11 +98,26 @@ jobs:
           make defconfig
           make package/concord/compile V=s
           mkdir -p "${GITHUB_WORKSPACE}/dist"
-          find bin/packages -type f -name "concord*.apk" -exec cp -v {} "${GITHUB_WORKSPACE}/dist/" \;
+          find bin -type f -name "concord*.apk" -exec cp -v {} "${GITHUB_WORKSPACE}/dist/" \;
           ls -lh "${GITHUB_WORKSPACE}/dist/"
+          test -n "$(ls -A "${GITHUB_WORKSPACE}/dist/")"
+
+      - name: Resolve release tag
+        id: rel_tag
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG_NAME="${{ github.ref_name }}"
+          else
+            TAG_NAME="apk-x86_64-${{ github.run_number }}"
+          fi
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG_NAME}"
 
       - name: Publish .apk to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.rel_tag.outputs.tag }}
+          name: Concord OpenWrt 25.12 APK (${{ steps.rel_tag.outputs.tag }})
           files: dist/*.apk
           make_latest: true
